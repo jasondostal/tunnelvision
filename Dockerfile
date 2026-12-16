@@ -17,16 +17,21 @@ RUN npm run build
 # ---------------------------------------------------------------------------
 # Stage 2: Install Python API dependencies
 # ---------------------------------------------------------------------------
-FROM python:3.12-alpine AS api-builder
+# Keep native modules and Python on the same ABI on every architecture.
+FROM alpine:3.25 AS python-base
+RUN apk add --no-cache python3 py3-cryptography py3-pydantic py3-yaml
+
+FROM python-base AS api-builder
 
 WORKDIR /build
+RUN apk add --no-cache py3-pip
 COPY api/requirements.txt ./
-RUN pip install --no-cache-dir --target=/install -r requirements.txt
+RUN pip install --no-cache-dir --prefix=/install -r requirements.txt
 
 # ---------------------------------------------------------------------------
 # Stage 3: Runtime
 # ---------------------------------------------------------------------------
-FROM alpine:3.21
+FROM python-base
 
 LABEL maintainer="Jason Dostal"
 LABEL org.opencontainers.image.title="TunnelVision"
@@ -87,7 +92,6 @@ ADD https://github.com/just-containers/s6-overlay/releases/download/v${S6_OVERLA
 RUN tar -C / -Jxpf /tmp/s6-overlay-symlinks-noarch.tar.xz && rm /tmp/s6-overlay-symlinks-noarch.tar.xz
 
 # Install runtime dependencies
-# wireguard-go was removed from Alpine 3.21 stable; pull it from edge community
 RUN apk add --no-cache \
     bash \
     bind-tools \
@@ -95,16 +99,11 @@ RUN apk add --no-cache \
     iproute2 \
     jq \
     nftables \
-    python3 \
-    py3-pip \
-    py3-cryptography \
     openvpn \
     qbittorrent-nox \
     shadow \
     tzdata \
-    wireguard-tools && \
-    apk add --no-cache \
-    --repository=https://dl-cdn.alpinelinux.org/alpine/edge/community \
+    wireguard-tools \
     wireguard-go
 
 # Create app user (will be modified at runtime by init-environment)
@@ -112,7 +111,7 @@ RUN addgroup -g 1000 tunnelvision && \
     adduser -D -u 1000 -G tunnelvision -h /config tunnelvision
 
 # Copy Python API dependencies from builder
-COPY --from=api-builder /install /usr/lib/python3.12/site-packages/
+COPY --from=api-builder /install/ /usr/
 
 # Copy API source
 COPY api/ /app/api/
@@ -126,10 +125,15 @@ COPY rootfs/ /
 # Copy default configs
 COPY rootfs/defaults/ /defaults/
 
-# Make scripts executable
-RUN find /etc/s6-overlay/scripts -type f -exec chmod +x {} + && \
+# COPY can inherit a restrictive checkout umask for /etc. The unprivileged
+# qBittorrent process needs to traverse it even to load shared libraries.
+RUN chmod 0755 /etc && \
+    find /etc/s6-overlay/scripts -type f -exec chmod +x {} + && \
     find /etc/s6-overlay/s6-rc.d -name "run" -exec chmod +x {} + && \
     find /etc/s6-overlay/s6-rc.d -name "finish" -exec chmod +x {} +
+
+RUN python3 -c "import cachetools, cryptography, dns, fastapi, httpx, paho.mqtt.client, pydantic, python_multipart, uvicorn, yaml" \
+    && HOME=/tmp /command/s6-setuidgid tunnelvision qbittorrent-nox --version
 
 # Volumes
 VOLUME ["/config", "/downloads"]

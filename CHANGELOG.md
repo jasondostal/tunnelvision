@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Move to Alpine 3.25 and its qBittorrent 5.3.1 package. Both WireGuard implementations now come from the stable branch.
+- Use the same Python 3.14 runtime and native modules for installation and execution. The build checks API imports and starts the qBittorrent version command as its service user.
+
 ## v3.8.3 — Healthcheck works with auth enabled (2026-11-10)
 
 ### Fixed

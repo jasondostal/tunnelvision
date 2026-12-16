@@ -4,7 +4,7 @@
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/github/license/jasondostal/tunnelvision?style=flat-square" alt="License"></a>
-  <img src="https://img.shields.io/badge/Alpine-3.21-0D597F?style=flat-square&logo=alpine-linux" alt="Alpine">
+  <img src="https://img.shields.io/badge/Alpine-3.25-0D597F?style=flat-square&logo=alpine-linux" alt="Alpine">
   <img src="https://img.shields.io/badge/WireGuard-built--in-88171A?style=flat-square&logo=wireguard" alt="WireGuard">
   <img src="https://img.shields.io/badge/OpenVPN-built--in-EA7E20?style=flat-square&logo=openvpn" alt="OpenVPN">
   <img src="https://img.shields.io/badge/Home%20Assistant-native-41BDF5?style=flat-square&logo=home-assistant" alt="Home Assistant">
@@ -435,7 +435,7 @@ In sidecar mode, TunnelVision is read-only: it monitors your VPN's state and sur
 │           │                                     │         │
 │           └──► svc-qbittorrent    svc-api    svc-health   │
 │                                                           │
-│  Alpine Linux 3.21                                        │
+│  Alpine Linux 3.25                                        │
 └──────────────────────────────────────────────────────────┘
          │              │              │
     :8080 (WebUI)  :8081 (API)    wg0 (tunnel)

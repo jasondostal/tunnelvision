@@ -18,6 +18,7 @@ fi
 
 echo "[tunnelvision] Starting qBittorrent-nox..."
 
+export HOME=/config
 exec s6-setuidgid tunnelvision \
     qbittorrent-nox \
         --confirm-legal-notice \

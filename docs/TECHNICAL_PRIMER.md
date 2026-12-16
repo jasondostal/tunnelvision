@@ -2,7 +2,7 @@
 
 *A systems hacker's guide to the architecture, internals, and design philosophy of TunnelVision — from the tiniest nftables rule to the highest-level service orchestration.*
 
-**Version:** 3.5.0 | **Stack:** Alpine 3.21, s6-overlay 3.2.2, Python 3.12 / FastAPI, React 19 / Vite / Tailwind v4
+**Version:** 3.5.0 | **Stack:** Alpine 3.25, s6-overlay 3.2.2, Python 3.14 / FastAPI, React 19 / Vite / Tailwind v4
 
 ---
 
@@ -104,18 +104,22 @@ FROM --platform=linux/amd64 node:22-alpine AS ui-builder
 
 The UI is built on amd64 only because lightningcss (the Rust CSS engine powering Tailwind v4) has no musl ARM binary. The output is architecture-agnostic static HTML/JS/CSS — cross-compilation is unnecessary.
 
-**Stage 2 — API Builder** (Python 3.12):
+**Stage 2 — API Builder** (Python 3.14):
 
 ```dockerfile
-FROM python:3.12-alpine AS api-builder
-RUN pip install --no-cache-dir --target=/install -r requirements.txt
+FROM alpine:3.25 AS python-base
+RUN apk add --no-cache python3 py3-cryptography py3-pydantic py3-yaml
+FROM python-base AS api-builder
+RUN apk add --no-cache py3-pip
+COPY api/requirements.txt ./
+RUN pip install --no-cache-dir --prefix=/install -r requirements.txt
 ```
 
-Dependencies installed to `/install` for clean COPY into the runtime stage. The `cryptography` package is excluded from requirements.txt — it's installed via Alpine's `py3-cryptography` APK package, which provides prebuilt wheels for all architectures (amd64, arm64, armhf).
+The builder and runtime share the same interpreter and native modules. Using the installation prefix preserves the interpreter's package layout when the build copies `/install/` into `/usr/`.
 
-**Stage 3 — Runtime** (Alpine 3.21):
+**Stage 3 — Runtime** (Alpine 3.25):
 
-Key packages: `bash`, `bind-tools`, `curl`, `iproute2`, `jq`, `nftables`, `python3`, `openvpn`, `qbittorrent-nox`, `wireguard-tools`, and `wireguard-go` (from Alpine edge/community — removed from 3.21 stable).
+The runtime installs qBittorrent, OpenVPN, WireGuard tools and the userspace WireGuard fallback from stable repositories. The image build checks Python imports and runs the qBittorrent version command on the target architecture.
 
 **Build targets:** `linux/amd64`, `linux/arm64`, `linux/arm/v7`
 
