@@ -190,7 +190,13 @@ Webhook notifications for VPN state changes — reconnects, failures, port forwa
 
 ## Authentication
 
-Off by default. Three layers, all optional, all additive:
+Authentication is off by default. Keep the dashboard on a trusted network during initial setup. Configure credentials in **Settings → Authentication** or through the container environment.
+
+Saving authentication changes takes effect immediately and signs out existing sessions. Set both an admin username and a password for browser sign-in. Use a long, randomly generated API key for integrations. An API key alone enables API access only. When a key is configured, a request that supplies one must supply exactly one valid key. Browser sessions and trusted proxies can omit the header.
+
+Any nonempty authentication variable or configured authentication secret file makes the container environment authoritative for **all** login, API key and proxy settings. Configure all desired methods there together. The dashboard displays these fields as read-only. A configured secret file takes precedence over its environment variable. An empty or unreadable authentication secret file prevents API startup.
+
+**Before upgrading**, review the authentication fields in `/config/tunnelvision.yml` on a trusted host. Previously saved credentials can become active on upgrade. Replace credentials that might have been exposed and check proxy trust settings. If you use deployment-managed authentication, review the file again before removing those environment variables. On startup, the API converts saved plaintext passwords to Argon2id hashes and API keys to SHA-256 digests. The settings directory must be writable for migration. A malformed settings file or incomplete login credentials prevent API startup. To recover, correct the file or deployment settings on the host and restart.
 
 | Method | Env Vars | How it works |
 |--------|----------|-------------|
@@ -211,13 +217,11 @@ environment:
   - ADMIN_PASS=changeme
 ```
 
-**`TRUSTED_PROXY_IPS` is required for secure deployments.** Without it, any client on an allowed network can forge the `Remote-User` header and bypass authentication — because HTTP headers are trivially spoofable. `TRUSTED_PROXY_IPS` restricts which source IPs can set the proxy header; requests from any other IP have the header ignored.
+Set `TRUSTED_PROXY_IPS` to the addresses of the reverse proxies you control. Configure each proxy to strip incoming identity headers and set its own after authentication.
 
-If `AUTH_PROXY_HEADER` is set without `TRUSTED_PROXY_IPS`, TunnelVision logs a startup warning and surfaces it in `GET /api/v1/health` under `security_warnings`. The feature still works (backward compatible), but the security model is weaker than intended.
+If `AUTH_PROXY_HEADER` is set without `TRUSTED_PROXY_IPS`, TunnelVision logs a startup warning and surfaces it in `GET /api/v1/health` under `security_warnings`. The API ignores the header. Proxy-only login requires an admin username, a header name and trusted proxy addresses.
 
 To find your proxy's container IP: `docker inspect <traefik-container> | grep IPAddress`
-
-API key always works for machine-to-machine regardless of login configuration.
 
 ## Docker Secrets
 
@@ -230,6 +234,7 @@ services:
       - admin_pass
       - api_key
     environment:
+      - ADMIN_USER=admin
       - ADMIN_PASS_SECRETFILE=/run/secrets/admin_pass
       - API_KEY_SECRETFILE=/run/secrets/api_key
 
@@ -240,20 +245,21 @@ secrets:
     file: ./secrets/api_key.txt
 ```
 
-Precedence: YAML settings > secret file > env var > default.
+For other settings, YAML overrides take precedence over secret files, then environment variables, then defaults.
 
 ## Settings
 
-Configurable from the dashboard UI (gear icon) or by editing `/config/tunnelvision.yml` directly. Settings in the YAML file override environment variables.
+Edit preferences in the dashboard or in `/config/tunnelvision.yml`. Use the dashboard or container configuration to change credentials. Direct file edits require a restart to reload authentication.
 
 ```yaml
 # /config/tunnelvision.yml
-admin_user: admin
-admin_pass: changeme
-auth_proxy_header: Remote-User
 vpn_provider: custom
 health_check_interval: "15"
 ```
+
+### Backup and restore
+
+`GET /api/v1/backup` downloads a tar.gz of selected saved preferences such as location, watchdog intervals and DNS options. `POST /api/v1/restore` accepts a multipart `file` and merges only those preferences, including from legacy archives. Authentication, provider credentials, VPN profiles, qBittorrent files and other private settings stay on the host. For a complete recovery copy, back up the configuration volume separately with encryption. Treat older exports as sensitive and rotate any secrets from exports that may have been accessed by others.
 
 ## Configuration
 
@@ -378,8 +384,8 @@ Interactive docs at `http://localhost:8081/api/docs` (Swagger) when running.
 | `POST /api/v1/qbt/resume` | Resume all torrents |
 | `POST /api/v1/setup/credentials` | Validate and save provider-specific credentials |
 | `POST /api/v1/setup/server` | Select a server during setup (generates WireGuard config) |
-| `GET /api/v1/backup` | Export config backup (JSON) |
-| `POST /api/v1/backup/restore` | Restore from backup |
+| `GET /api/v1/backup` | Export portable preferences (tar.gz) |
+| `POST /api/v1/restore` | Merge portable preferences |
 
 </details>
 

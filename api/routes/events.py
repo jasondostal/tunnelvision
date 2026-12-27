@@ -9,6 +9,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import StreamingResponse
 
 from api.constants import SSE_KEEPALIVE_INTERVAL
+from api.routes.auth import check_auth
 
 logger = logging.getLogger(__name__)
 
@@ -49,10 +50,15 @@ async def event_stream(request: Request):
             while True:
                 try:
                     payload = await asyncio.wait_for(queue.get(), timeout=SSE_KEEPALIVE_INTERVAL)
-                    yield f"event: {payload['event']}\ndata: {json.dumps(payload['data'])}\n\n"
                 except asyncio.TimeoutError:
-                    # Keepalive to prevent connection drop
+                    payload = None
+                # A stream can outlive a session or a change in credentials.
+                if check_auth(request) is None:
+                    return
+                if payload is None:
                     yield ": keepalive\n\n"
+                else:
+                    yield f"event: {payload['event']}\ndata: {json.dumps(payload['data'])}\n\n"
         except asyncio.CancelledError:
             pass
         finally:

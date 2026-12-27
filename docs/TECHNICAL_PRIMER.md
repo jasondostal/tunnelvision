@@ -689,7 +689,7 @@ Stop all services in reverse order (graceful).
 
 **Middleware:**
 - CORS: Allows all origins (container is behind Docker networking)
-- Auth: Layered check on every request — proxy header → API key → session cookie. Exempts `/api/v1/auth/`, `/api/v1/setup/`, docs, metrics, static assets.
+- Authentication covers API requests, including setup writes. Login, logout, auth status, read-only setup discovery, docs, metrics and static assets remain public.
 
 ### Route Modules
 
@@ -709,7 +709,7 @@ All routes are mounted at `/api/v1`:
 | `control` | `POST /vpn/disconnect`, `POST /killswitch/enable` | VPN & firewall control |
 | `settings` | `GET /settings`, `PUT /settings` | Configuration management |
 | `speedtest` | `POST /vpn/speedtest` | 10MB download test through VPN |
-| `backup` | `GET /backup`, `POST /restore` | Config export/import (tar.gz) |
+| `backup` | `GET /backup`, `POST /restore` | Portable preference export and merge (tar.gz) |
 | `events` | `GET /events` | SSE stream |
 | `metrics` | `GET /metrics` (root) | Prometheus text exposition |
 
@@ -723,11 +723,9 @@ All API responses use typed Pydantic models (`api/models.py`):
 
 ### Authentication
 
-Three auth methods, checked in order by middleware:
+When an API key is configured, a supplied `X-API-Key` must match. With no key header, a configured admin login accepts a trusted proxy identity or a valid seven-day session cookie. Key-only deployments require a key on every protected request.
 
-1. **Proxy header** (`auth_proxy_header`): Trusted reverse proxy sets a header (e.g., `X-Forwarded-User`). If present and matches, auth passes.
-2. **API key** (`api_key`): Header `X-API-Key` matches configured key. Used for programmatic access.
-3. **Session cookie** (`tv_session`): 7-day session from `POST /auth/login` with username + password.
+If the container sets any authentication variables or secret files, it controls all methods. Otherwise the API loads credentials from `/config/tunnelvision.yml`. Settings changes replace the live credentials and revoke existing sessions. The API converts saved passwords to Argon2id hashes and random API keys to SHA-256 digests. See [Authentication](../README.md#authentication) for the upgrade procedure.
 
 If none configured, all endpoints are open (single-user container use case).
 
@@ -749,7 +747,7 @@ tunnelvision_dns_blocked_total         # counter
 
 ## 12. Configuration System
 
-TunnelVision has a layered configuration system with three sources, checked in priority order:
+The following precedence applies to settings outside authentication.
 
 ### Precedence Hierarchy
 
@@ -764,7 +762,7 @@ TunnelVision has a layered configuration system with three sources, checked in p
 
 Two distinct concepts:
 
-**Config** (`api/config.py`): Frozen dataclass loaded once at startup from environment variables. Immutable during a container run. Contains all 80+ configuration fields.
+**Config** (`api/config.py`): Frozen dataclass loaded at startup. The settings API replaces this snapshot when credentials change.
 
 **Settings** (`api/services/settings.py`): YAML-backed store that can be modified at runtime via the API. The `CONFIGURABLE_FIELDS` dictionary defines 120+ fields with metadata:
 
@@ -781,9 +779,10 @@ Provider credential fields are auto-merged from provider metadata — new provid
 
 ### Hot-Reload
 
-14 fields take effect immediately without container restart:
+The following settings take effect without a container restart.
 
 ```
+admin_user, admin_pass, api_key, auth_proxy_header, trusted_proxy_ips,
 auto_reconnect, health_check_interval, handshake_stale_seconds,
 reconnect_threshold, cooldown_seconds, vpn_country, vpn_city,
 notify_webhook_url, notify_gotify_url, notify_gotify_token,
@@ -1023,7 +1022,7 @@ usePoll(fetcher, interval, sseRefresh) ──┘
 | Group | Example Fields |
 |-------|----------------|
 | VPN | vpn_enabled, vpn_type, vpn_provider, vpn_country, killswitch_enabled |
-| Authentication | admin_user, admin_pass, auth_proxy_header |
+| Authentication | admin_user, admin_pass, api_key, auth_proxy_header, trusted_proxy_ips |
 | DNS | dns_enabled, dns_upstream, dns_block_ads/malware/surveillance |
 | Watchdog | health_check_interval, handshake_stale_seconds, reconnect_threshold |
 | MQTT | mqtt_enabled, mqtt_broker, mqtt_port, mqtt_topic_prefix |
@@ -1205,11 +1204,11 @@ No keys to manage. The signature proves: this image was built by this GitHub Act
 - Proxy header bypass (trusted reverse proxy)
 - API key (programmatic access)
 - Session cookie (7-day, browser)
-- Auth middleware exempts setup and auth endpoints only
+- Setup writes require the same authentication as other API changes
 
 ### What's NOT Encrypted at Rest
 
-- `/config/tunnelvision.yml` contains credentials in plaintext YAML
+- `/config/tunnelvision.yml` stores admin password and API key verifiers. Other saved credentials, including VPN provider passwords, can still appear in plaintext.
 - WireGuard private keys are stored in plaintext in `wg0.conf`
 - This is standard for Docker containers — the security boundary is the container filesystem
 

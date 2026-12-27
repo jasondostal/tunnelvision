@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+## v3.8.4 — Authentication and backup security (2026-12-27)
+
+### Security
+
+Upgrade promptly if you configured authentication in the dashboard or used an API key alone. Earlier versions could allow unauthorized API access in those configurations. If the API was reachable by untrusted clients, rotate any credentials and VPN keys that may have been exposed.
+
+- Dashboard credentials take effect immediately and survive restarts. Changing authentication signs out existing sessions.
+- The API rejects invalid keys and protects setup changes when authentication is enabled.
+- The first start converts saved admin passwords and API keys to one-way hashes. Review saved authentication settings before upgrading and ensure the configuration directory is writable.
+- When the environment or secret files configure authentication, manage all login, API key and proxy settings there. Authentication remains optional for fresh installations.
+
+### Backup changes
+
+Exports and restores now cover selected preferences only. Restores preserve current credentials and ignore private files, including those in older archives. Keep a separate encrypted backup of your configuration volume for full recovery.
+
+### Maintenance
+
+- Preserve Docker’s resolver mount when WireGuard registers DNS.
 - Move to Alpine 3.25 and its qBittorrent 5.3.1 package. Both WireGuard implementations now come from the stable branch.
 - Use the same Python 3.14 runtime and native modules for installation and execution. The build checks API imports and starts the qBittorrent version command as its service user.
 

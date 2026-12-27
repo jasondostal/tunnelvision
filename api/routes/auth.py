@@ -10,6 +10,9 @@ from datetime import datetime, timezone
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
+from starlette.concurrency import run_in_threadpool
+
+from api.services.credentials import hash_api_key, verify_password
 
 log = logging.getLogger(__name__)
 
@@ -65,8 +68,7 @@ def _check_proxy_header(request: Request) -> str | None:
     Security model:
     - If TRUSTED_PROXY_IPS is configured: only accept the header from those IPs/CIDRs.
       Requests from any other source have the header ignored regardless of its value.
-    - If TRUSTED_PROXY_IPS is NOT configured: accept from any source (backward compat)
-      but startup emits a warning. This is insecure — any LAN client can forge the header.
+    - Without TRUSTED_PROXY_IPS the header is ignored.
     """
     config = getattr(request.app.state, "config", None)
     if not config or not config.auth_proxy_header:
@@ -105,27 +107,32 @@ def _check_session(request: Request) -> str | None:
     return None
 
 
+def invalidate_sessions() -> None:
+    _sessions.clear()
+
+
 def check_auth(request: Request) -> str | None:
-    """Check all auth methods. Returns username or None."""
+    """A supplied key must succeed on its own, even alongside a valid cookie."""
     config = getattr(request.app.state, "config", None)
-    if not config or not config.login_required:
-        return "anonymous"
+    if config is None:
+        return None
 
-    # 1. Proxy header (trusted reverse proxy)
-    proxy_user = _check_proxy_header(request)
-    if proxy_user:
-        return proxy_user
+    if config.api_auth_required:
+        keys = request.headers.getlist("X-API-Key")
+        if keys:
+            if len(keys) != 1 or not keys[0] or not keys[0].isascii():
+                return None
+            if config.api_key_hash:
+                valid = secrets.compare_digest(hash_api_key(keys[0]), config.api_key_hash)
+            else:
+                valid = bool(config.api_key) and secrets.compare_digest(keys[0].encode(), config.api_key.encode())
+            return "api" if valid else None
+        if not config.login_required:
+            return None
 
-    # 2. API key (programmatic access)
-    if config.api_key and secrets.compare_digest(request.headers.get("X-API-Key", ""), config.api_key):
-        return "api"
-
-    # 3. Session cookie (local login)
-    session_user = _check_session(request)
-    if session_user:
-        return session_user
-
-    return None
+    if config.login_required:
+        return _check_proxy_header(request) or _check_session(request)
+    return "anonymous"
 
 
 def _check_rate_limit(client_ip: str) -> bool:
@@ -143,6 +150,8 @@ async def login(body: LoginRequest, request: Request):
     config = request.app.state.config
 
     if not config.login_required:
+        if config.api_auth_required:
+            return JSONResponse(status_code=401, content={"detail": "API key required"})
         return {"user": "anonymous", "message": "Auth not configured"}
 
     client_ip = request.client.host if request.client else "unknown"
@@ -156,7 +165,10 @@ async def login(body: LoginRequest, request: Request):
     # Record attempt before checking credentials
     _login_attempts[client_ip].append(time.monotonic())
 
-    if body.username != config.admin_user or body.password != config.admin_pass:
+    valid = await run_in_threadpool(
+        verify_password, body.password, config.admin_pass, config.admin_pass_hash,
+    )
+    if not valid or body.username != config.admin_user or request.app.state.config is not config:
         return JSONResponse(status_code=401, content={"detail": "Invalid credentials"})
 
     # Clean up expired sessions and enforce max count
@@ -207,6 +219,7 @@ async def auth_me(request: Request):
     if user is None:
         return JSONResponse(status_code=401, content={
             "authenticated": False,
+            "api_key_required": config.api_auth_required and not config.login_required,
             "login_required": config.login_required,
         })
 

@@ -7,6 +7,7 @@ interface FieldMeta {
 }
 
 interface SettingsData {
+  auth_managed: boolean;
   settings: Record<string, string>;
   fields: Record<string, FieldMeta>;
 }
@@ -14,6 +15,8 @@ interface SettingsData {
 interface SettingsPanelProps {
   onClose: () => void;
 }
+
+const AUTH_FIELDS = ["admin_user", "admin_pass", "auth_proxy_header", "trusted_proxy_ips", "api_key"];
 
 const FIELD_GROUPS: { label: string; fields: string[]; defaultOpen?: boolean }[] = [
   {
@@ -23,7 +26,7 @@ const FIELD_GROUPS: { label: string; fields: string[]; defaultOpen?: boolean }[]
   },
   {
     label: "Authentication",
-    fields: ["admin_user", "admin_pass", "auth_proxy_header", "api_key"],
+    fields: AUTH_FIELDS,
   },
   {
     label: "WireGuard",
@@ -110,6 +113,7 @@ const FIELD_LABELS: Record<string, string> = {
   admin_user: "Admin Username",
   admin_pass: "Admin Password",
   auth_proxy_header: "Proxy Auth Header",
+  trusted_proxy_ips: "Trusted Proxy IPs or CIDRs",
   api_key: "API Key",
   vpn_provider: "VPN Provider",
   auto_reconnect: "Auto-Reconnect",
@@ -174,6 +178,7 @@ const FIELD_LABELS: Record<string, string> = {
 const FIELD_HINTS: Record<string, string> = {
   admin_user: "Leave blank to disable login",
   auth_proxy_header: "e.g. Remote-User, X-Forwarded-User",
+  trusted_proxy_ips: "Comma-separated addresses of your reverse proxies",
   api_key: "For Homepage, HACS, Prometheus",
   vpn_provider: "custom, mullvad, ivpn, pia, or gluetun",
   wireguard_private_key: "Base64 private key for Mullvad/IVPN",
@@ -218,6 +223,7 @@ const FIELD_HINTS: Record<string, string> = {
 
 /** Fields that take effect immediately without container restart. */
 const HOT_RELOAD_FIELDS = new Set([
+  ...AUTH_FIELDS,
   "auto_reconnect",
   "health_check_interval",
   "handshake_stale_seconds",
@@ -262,6 +268,7 @@ export function SettingsPanel({ onClose }: SettingsPanelProps) {
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState("");
   const [needsRestart, setNeedsRestart] = useState(false);
+  const [failed, setFailed] = useState(false);
   // Track user overrides: true = explicitly opened, false = explicitly closed, absent = default
   const [sectionOverrides, setSectionOverrides] = useState<Record<string, boolean>>({});
 
@@ -340,40 +347,71 @@ export function SettingsPanel({ onClose }: SettingsPanelProps) {
 
   useEffect(() => {
     fetch("/api/v1/settings")
-      .then((r) => r.json())
+      .then((r) => {
+        if (r.status === 401) window.location.reload();
+        if (!r.ok) throw new Error();
+        return r.json();
+      })
       .then((d: SettingsData) => {
         setData(d);
         setForm(d.settings);
         setSavedForm(d.settings);
-      });
+      })
+      .catch(() => setMessage("Could not load settings. Close and try again."));
   }, []);
 
   const handleSave = async () => {
+    const authEdited = AUTH_FIELDS.some((key) => dirtyFields.has(key));
+    if (authEdited && !form.admin_user) {
+      const warning = form.api_key
+        ? "API key only disables dashboard sign-in. Add an admin username and password to keep dashboard access. Continue with API access only?"
+        : "This will allow access without signing in or providing an API key. Continue?";
+      if (!confirm(warning)) return;
+    }
     setSaving(true);
+    setFailed(false);
     setMessage("");
-    const r = await fetch("/api/v1/settings", {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(form),
-    });
-    const result = await r.json();
-    setSaving(false);
-    setNeedsRestart(result.needs_restart);
-    setMessage(
-      result.needs_restart
+    try {
+      const changes = Object.fromEntries([...dirtyFields].map((key) => [key, form[key]]));
+      const r = await fetch("/api/v1/settings", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(changes),
+      });
+      if (r.status === 401) {
+        window.location.reload();
+        return;
+      }
+      const result = await r.json();
+      if (!r.ok) {
+        setFailed(true);
+        setMessage(typeof result.detail === "string" ? result.detail : "Could not save settings.");
+        return;
+      }
+      if (result.auth_changed) {
+        if (result.needs_restart) alert("Authentication updated. Restart the container to apply your other changes.");
+        window.location.reload();
+        return;
+      }
+      setNeedsRestart(result.needs_restart);
+      setMessage(result.needs_restart
         ? "Saved — restart container for some changes to take effect"
-        : "Saved to /config/tunnelvision.yml"
-    );
-    if (result.settings) {
+        : "Saved to /config/tunnelvision.yml");
       setForm(result.settings);
       setSavedForm(result.settings);
+    } catch {
+      setFailed(true);
+      setMessage("Could not confirm the save. Reload to check your settings.");
+    } finally {
+      setSaving(false);
     }
   };
 
   if (!data) {
     return (
       <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60" onClick={(e) => { if (e.target === e.currentTarget) closeWithConfirm(); }}>
-        <div className="h-5 w-5 animate-spin rounded-full border-2 border-amber-500/30 border-t-amber-500" />
+        {message ? <button onClick={onClose} className="text-sm text-text-primary">{message}</button>
+          : <div className="h-5 w-5 animate-spin rounded-full border-2 border-amber-500/30 border-t-amber-500" />}
       </div>
     );
   }
@@ -432,6 +470,13 @@ export function SettingsPanel({ onClose }: SettingsPanelProps) {
                 </button>
                 {isOpen && (
                   <div className="space-y-2.5 px-2 pb-3 pt-1">
+                    {group.fields === AUTH_FIELDS && (
+                      <p className="text-xs text-text-secondary">
+                        {data.auth_managed
+                          ? "The container manages authentication. Change its environment variables or secret files to update access."
+                          : "Changes take effect immediately and sign out all sessions. Set a username and password to sign in here. Use a long, random API key for integrations."}
+                      </p>
+                    )}
                     {group.fields.map((key) => {
                       const meta = data.fields[key];
                       if (!meta) return null;
@@ -482,6 +527,8 @@ export function SettingsPanel({ onClose }: SettingsPanelProps) {
                           {!isBool && (
                             <input
                               id={key}
+                              disabled={data.auth_managed && AUTH_FIELDS.includes(key)}
+                              autoComplete={meta.secret ? "new-password" : "off"}
                               type={meta.secret ? "password" : isNum ? "number" : "text"}
                               inputMode={isNum ? "numeric" : undefined}
                               value={form[key] || ""}
@@ -512,7 +559,7 @@ export function SettingsPanel({ onClose }: SettingsPanelProps) {
             {message ? (
               <span
                 className={
-                  needsRestart ? "text-amber-400" : "text-status-up"
+                  failed ? "text-red-400" : needsRestart ? "text-amber-400" : "text-status-up"
                 }
               >
                 {message}

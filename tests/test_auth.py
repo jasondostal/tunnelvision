@@ -13,6 +13,7 @@ def auth_config(mock_config):
     mock_config.login_required = True
     mock_config.admin_user = "admin"
     mock_config.admin_pass = "testpass"
+    mock_config.api_auth_required = True
     mock_config.api_key = "test-api-key-12345"
     return mock_config
 

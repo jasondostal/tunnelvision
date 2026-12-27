@@ -71,7 +71,7 @@ async def health_check(request: Request):
     if config.auth_proxy_header and not config.trusted_proxy_ips:
         security_warnings.append(
             f"AUTH_PROXY_HEADER='{config.auth_proxy_header}' is set without TRUSTED_PROXY_IPS — "
-            "any client on an allowed network can forge this header and bypass authentication. "
+            "proxy authentication is disabled. "
             "Set TRUSTED_PROXY_IPS to your reverse proxy IP/CIDR."
         )
 

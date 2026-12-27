@@ -39,6 +39,21 @@ export default function App() {
     );
   }
 
+  if (authState?.api_key_required) {
+    return (
+      <div className="flex min-h-screen items-center justify-center px-4 text-center">
+        <div className="max-w-sm">
+          <Logo className="mx-auto mb-3 h-10 w-10" />
+          <h1 className="text-xl font-bold text-text-primary">API access only</h1>
+          <p className="mt-2 text-sm text-text-secondary">
+            Dashboard sign-in requires an admin username and password. Configure them alongside
+            your API key using the settings API or container environment.
+          </p>
+        </div>
+      </div>
+    );
+  }
+
   if (authState?.login_required && !authState?.authenticated) {
     return <Login onSuccess={() => api.checkAuth().then(setAuthState)} />;
   }

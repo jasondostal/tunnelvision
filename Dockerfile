@@ -132,7 +132,8 @@ RUN chmod 0755 /etc && \
     find /etc/s6-overlay/s6-rc.d -name "run" -exec chmod +x {} + && \
     find /etc/s6-overlay/s6-rc.d -name "finish" -exec chmod +x {} +
 
-RUN python3 -c "import cachetools, cryptography, dns, fastapi, httpx, paho.mqtt.client, pydantic, python_multipart, uvicorn, yaml" \
+RUN python3 -c "from cryptography.hazmat.primitives.kdf.argon2 import Argon2id; assert hasattr(Argon2id, 'verify_phc_encoded')" \
+    && python3 -c "import cachetools, cryptography, dns, fastapi, httpx, paho.mqtt.client, pydantic, python_multipart, uvicorn, yaml" \
     && HOME=/tmp /command/s6-setuidgid tunnelvision qbittorrent-nox --version
 
 # Volumes

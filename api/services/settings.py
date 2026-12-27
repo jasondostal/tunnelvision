@@ -1,11 +1,15 @@
 """Persistent settings — YAML file in /config, env vars as defaults, Docker secrets."""
 
 import os
+import tempfile
 from pathlib import Path
 from typing import Any
 
 import yaml  # type: ignore[import-untyped]
 
+from api.services.credentials import (
+    AUTH_FIELDS, InvalidAuth, environment_auth, protect_credentials, validated_auth,
+)
 from api.constants import (
     COOLDOWN_SECONDS,
     GLUETUN_DEFAULT_URL,
@@ -145,47 +149,87 @@ def get_all_configurable_fields() -> dict[str, dict]:
     return fields
 
 
-def load_settings() -> dict[str, Any]:
-    """Load settings: YAML file wins, env var is fallback."""
-    file_settings: dict[str, Any] = {}
-    if SETTINGS_PATH.exists():
-        try:
-            with open(SETTINGS_PATH) as f:
-                file_settings = yaml.safe_load(f) or {}
-        except Exception:
-            pass
+def read_overrides() -> dict[str, Any]:
+    """Only a missing file means defaults. Never turn a parse error into open access."""
+    try:
+        content = SETTINGS_PATH.read_text()
+    except FileNotFoundError:
+        if SETTINGS_PATH.is_symlink():
+            raise InvalidAuth("Settings file is a broken symlink.") from None
+        return {}
+    try:
+        data = yaml.safe_load(content)
+    except yaml.YAMLError:
+        raise InvalidAuth("Cannot parse tunnelvision.yml.") from None
+    if not isinstance(data, dict):
+        raise InvalidAuth("Expected a settings mapping in tunnelvision.yml.")
+    return data
 
+
+def _write_overrides(data: dict[str, Any]) -> None:
+    SETTINGS_PATH.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(mode="w", dir=SETTINGS_PATH.parent, delete=False) as tmp:
+        path = Path(tmp.name)
+        try:
+            yaml.safe_dump(data, tmp, sort_keys=False)
+            tmp.flush()
+            os.fsync(tmp.fileno())
+            tmp.close()
+            path.replace(SETTINGS_PATH)
+        finally:
+            path.unlink(missing_ok=True)
+
+
+def load_auth_settings() -> dict[str, str]:
+    """Resolve runtime credentials and migrate legacy plaintext on startup."""
+    managed = environment_auth()
+    stored = read_overrides()
+    migrate = "admin_pass" in stored or "api_key" in stored
+    if migrate:
+        protect_credentials(stored)
+    auth = validated_auth(managed or stored)
+    if migrate:
+        _write_overrides(stored)
+    return auth
+
+
+def load_settings() -> dict[str, Any]:
+    """Read preferences with environment defaults. Deployment auth takes priority."""
+    file_settings = read_overrides()
+    managed = environment_auth()
     all_fields = get_all_configurable_fields()
     result = {}
     for key, meta in all_fields.items():
-        if key in file_settings:
+        if key in AUTH_FIELDS:
+            source = managed or file_settings
+            result[key] = "********" if source.get(key + "_hash") else source.get(key, "")
+        elif key in file_settings:
             result[key] = file_settings[key]
         else:
-            # For secret fields, check _SECRETFILE before env var
             if meta.get("secret"):
                 secret_val = _read_secret_file(meta["env"])
                 if secret_val is not None:
                     result[key] = secret_val
                     continue
             result[key] = os.getenv(meta["env"], meta["default"])
-
     return result
 
 
-def save_settings(updates: dict[str, Any]) -> dict[str, Any]:
-    """Save settings to YAML file. Only saves fields that differ from env defaults."""
-    current = load_settings()
+def save_settings(updates: dict[str, Any]) -> dict[str, str]:
+    """Persist explicit overrides only. Return the validated auth snapshot."""
+    current = read_overrides()
+    managed = environment_auth()
+    if managed and AUTH_FIELDS.intersection(updates):
+        raise InvalidAuth("Authentication is managed by the container environment.")
     all_fields = get_all_configurable_fields()
     current.update({k: v for k, v in updates.items() if k in all_fields})
-
-    # Write to YAML atomically (write-tmp-then-rename)
-    SETTINGS_PATH.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = SETTINGS_PATH.with_suffix(".tmp")
-    with open(tmp_path, "w") as f:
-        yaml.dump(current, f, default_flow_style=False, sort_keys=False)
-    tmp_path.rename(SETTINGS_PATH)
-
-    return current
+    protect_credentials(current)
+    if {"auth_proxy_header", "trusted_proxy_ips"}.intersection(updates):
+        if bool(current.get("auth_proxy_header")) != bool(current.get("trusted_proxy_ips")):
+            raise InvalidAuth("Set the proxy header and trusted proxy IPs together.")
+    auth = validated_auth(managed or current)
+    _write_overrides(current)
+    return auth
 
 
 def get_public_settings() -> dict[str, Any]:

@@ -61,6 +61,7 @@ export interface AuthResponse {
   authenticated: boolean;
   user?: string;
   login_required?: boolean;
+  api_key_required?: boolean;
 }
 
 export function invalidateCache(...paths: string[]): void {

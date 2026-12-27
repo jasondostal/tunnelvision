@@ -1,4 +1,4 @@
-"""TunnelVision configuration — environment variables + Docker secrets."""
+"""TunnelVision configuration — environment, Docker secrets and persistent authentication."""
 
 import os
 from dataclasses import dataclass, field
@@ -39,7 +39,7 @@ def _secret_or_env(env_name: str, default: str = "") -> str:
 
 @dataclass(frozen=True)
 class Config:
-    """Immutable container configuration loaded from environment."""
+    """Immutable snapshot of the container configuration."""
 
     # General
     tz: str = field(default_factory=lambda: os.getenv("TZ", "UTC"))
@@ -78,11 +78,13 @@ class Config:
 
     # API
     api_port: int = field(default_factory=lambda: int(os.getenv("API_PORT", str(API_PORT))))
-    api_key: str = field(default_factory=lambda: _secret_or_env("API_KEY"))
+    api_key: str = field(default_factory=lambda: _secret_or_env("API_KEY"), repr=False)
+    api_key_hash: str = field(default="", repr=False)
 
     # Auth
     admin_user: str = field(default_factory=lambda: os.getenv("ADMIN_USER", ""))
-    admin_pass: str = field(default_factory=lambda: _secret_or_env("ADMIN_PASS"))
+    admin_pass: str = field(default_factory=lambda: _secret_or_env("ADMIN_PASS"), repr=False)
+    admin_pass_hash: str = field(default="", repr=False)
     auth_proxy_header: str = field(default_factory=lambda: os.getenv("AUTH_PROXY_HEADER", ""))
     trusted_proxy_ips: str = field(default_factory=lambda: os.getenv("TRUSTED_PROXY_IPS", ""))
 
@@ -176,7 +178,7 @@ class Config:
 
     @property
     def api_auth_required(self) -> bool:
-        return bool(self.api_key)
+        return bool(self.api_key or self.api_key_hash)
 
     @property
     def login_required(self) -> bool:
@@ -184,4 +186,6 @@ class Config:
 
 
 def load_config() -> Config:
-    return Config()
+    from api.services.settings import load_auth_settings
+
+    return Config(**load_auth_settings())  # type: ignore[arg-type]

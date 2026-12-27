@@ -2,11 +2,14 @@
 
 import ipaddress
 import re
+from dataclasses import replace
 
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict
 
+from api.routes.auth import invalidate_sessions
+from api.services.credentials import AUTH_FIELDS, InvalidAuth, environment_auth
 from api.services.settings import get_public_settings, save_settings, get_all_configurable_fields
 
 router = APIRouter()
@@ -107,6 +110,7 @@ async def get_settings(request: Request):
     """Get current settings (secrets masked)."""
     all_fields = get_all_configurable_fields()
     return {
+        "auth_managed": bool(environment_auth()),
         "settings": get_public_settings(),
         "fields": {
             k: {"secret": v["secret"], "env": v["env"]}
@@ -118,11 +122,22 @@ async def get_settings(request: Request):
 @router.put("/settings")
 async def update_settings(body: SettingsUpdate, request: Request):
     """Update settings. Saves to /config/tunnelvision.yml. Some changes require container restart."""
+    config = request.app.state.config
+    if request.state.auth_config is not config:
+        return JSONResponse(status_code=401, content={"detail": "Authentication changed. Sign in again."})
+
     updates = {k: v for k, v in body.model_dump().items() if v is not None}
 
-    # Don't save masked placeholder values
-    updates = {k: v for k, v in updates.items() if v != "********"}
+    # The previous dashboard submitted the entire form, including unchanged values.
+    if AUTH_FIELDS.intersection(updates):
+        current = get_public_settings()
+        for key in ("admin_pass", "api_key"):
+            if updates.get(key) == "********" and not current[key]:
+                return JSONResponse(status_code=422, content={"detail": "Choose a value other than the secret mask."})
+        updates = {k: v for k, v in updates.items() if k not in AUTH_FIELDS or v != current[k]}
 
+    # Don't save masked placeholder values.
+    updates = {k: v for k, v in updates.items() if v != "********"}
     if not updates:
         return {"message": "No changes", "settings": get_public_settings()}
 
@@ -159,7 +174,18 @@ async def update_settings(body: SettingsUpdate, request: Request):
                 content={"detail": "Custom rules file must be under /config/ with no '..'"},
             )
 
-    save_settings(updates)
+    auth_changed = bool(AUTH_FIELDS.intersection(updates))
+    try:
+        credentials = save_settings(updates)
+    except InvalidAuth as exc:
+        return JSONResponse(status_code=422, content={"detail": str(exc)})
+    except OSError:
+        return JSONResponse(status_code=500, content={"detail": "Could not save settings."})
+
+    # No await between replacing the file and publishing its credentials.
+    if auth_changed:
+        request.app.state.config = replace(config, **credentials)
+        invalidate_sessions()
 
     # These fields are re-read from settings YAML at runtime — no restart needed
     hot_reload_fields = {
@@ -177,10 +203,11 @@ async def update_settings(body: SettingsUpdate, request: Request):
         "dns_block_malware",        # blocklist manager re-reads periodically
         "dns_block_surveillance",   # blocklist manager re-reads periodically
     }
-    needs_restart = bool(set(updates.keys()) - hot_reload_fields)
+    needs_restart = bool(set(updates) - hot_reload_fields - AUTH_FIELDS)
 
     return {
         "message": "Settings saved to /config/tunnelvision.yml",
         "needs_restart": needs_restart,
+        "auth_changed": auth_changed,
         "settings": get_public_settings(),
     }

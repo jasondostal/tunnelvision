@@ -12,6 +12,8 @@ def mock_config():
     """Minimal Config mock with common defaults."""
     config = MagicMock()
     config.api_key = None
+    config.api_key_hash = ""
+    config.admin_pass_hash = ""
     config.api_auth_required = False
     config.login_required = False
     config.admin_user = "admin"

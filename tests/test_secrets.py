@@ -56,10 +56,10 @@ class TestReadSecretFile:
 
 
 class TestLoadSettingsSecretPrecedence:
-    """Precedence: YAML > secret file > env var > default."""
+    """Deployment authentication takes priority over YAML."""
 
-    def test_yaml_wins_over_secret_file(self, tmp_path):
-        from api.services.settings import load_settings, SETTINGS_PATH
+    def test_auth_secret_file_wins_over_yaml(self, tmp_path):
+        from api.services.settings import load_settings
 
         secret_file = tmp_path / "secret"
         secret_file.write_text("from_secret")
@@ -71,7 +71,7 @@ class TestLoadSettingsSecretPrecedence:
         with patch.dict(os.environ, env, clear=False), \
              patch("api.services.settings.SETTINGS_PATH", yaml_file):
             settings = load_settings()
-        assert settings["api_key"] == "from_yaml"
+        assert settings["api_key"] == "from_secret"
 
     def test_secret_file_wins_over_env(self, tmp_path):
         from api.services.settings import load_settings

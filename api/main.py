@@ -2,7 +2,6 @@
 
 import logging
 import os
-import secrets
 import time
 from contextlib import asynccontextmanager
 
@@ -38,7 +37,7 @@ async def lifespan(app: FastAPI):
     if cfg.auth_proxy_header and not cfg.trusted_proxy_ips:
         log.warning(
             "SECURITY: AUTH_PROXY_HEADER='%s' is set without TRUSTED_PROXY_IPS. "
-            "Any client on an allowed network can forge this header and bypass authentication. "
+            "Proxy authentication is disabled. "
             "Set TRUSTED_PROXY_IPS to the IP or CIDR of your reverse proxy (e.g. 172.20.0.2).",
             cfg.auth_proxy_header,
         )
@@ -100,38 +99,25 @@ if _cors_origins:
     )
 
 
-# Auth middleware — layered: proxy header → API key → session cookie
 @app.middleware("http")
 async def auth_middleware(request: Request, call_next):
-    """Authentication: local login, proxy header bypass, or API key."""
-    config = getattr(request.app.state, "config", None)
-    if not config:
-        return await call_next(request)
-
+    """Use the same authentication decision for protected routes and /auth/me."""
     path = request.url.path
-
-    # Always open: auth endpoints, setup, docs, metrics, static assets
-    open_paths = ("/api/v1/auth/", "/api/v1/setup/", "/api/docs", "/api/redoc", "/api/openapi.json", "/metrics")
-    if any(path.startswith(p) for p in open_paths) or not path.startswith("/api/"):
+    if not path.startswith("/api/"):
         return await call_next(request)
+    config = getattr(request.app.state, "config", None)
+    if config is None:
+        return JSONResponse(status_code=503, content={"detail": "Configuration unavailable"})
 
-    # Check API key first (programmatic access — Homepage, HACS, Prometheus)
-    api_key = config.api_key
-    if api_key and isinstance(api_key, str) and secrets.compare_digest(request.headers.get("X-API-Key", ""), api_key):
-        return await call_next(request)
+    public = {
+        "/api/v1/auth/login", "/api/v1/auth/logout", "/api/v1/auth/me",
+        "/api/v1/setup/status", "/api/v1/setup/providers",
+        "/api/docs", "/api/redoc", "/api/openapi.json",
+    }
+    if path not in public and auth.check_auth(request) is None:
+        return JSONResponse(status_code=401, content={"detail": "Authentication required"})
 
-    # If API key is required and not provided, reject
-    if config.api_auth_required and not request.headers.get("X-API-Key"):
-        # Fall through to session/proxy check if login is also configured
-        if not config.login_required:
-            return JSONResponse(status_code=401, content={"detail": "Missing or invalid API key"})
-
-    # Check login auth (proxy header, session cookie)
-    if config.login_required:
-        user = auth.check_auth(request)
-        if user is None:
-            return JSONResponse(status_code=401, content={"detail": "Authentication required"})
-
+    request.state.auth_config = config
     return await call_next(request)
 
 
