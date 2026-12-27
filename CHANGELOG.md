@@ -19,6 +19,7 @@ Exports and restores now cover selected preferences only. Restores preserve curr
 
 ### Maintenance
 
+- Update BusyBox and Shadow to patched Alpine packages.
 - Preserve Docker’s resolver mount when WireGuard registers DNS.
 - Move to Alpine 3.25 and its qBittorrent 5.3.1 package. Both WireGuard implementations now come from the stable branch.
 - Use the same Python 3.14 runtime and native modules for installation and execution. The build checks API imports and starts the qBittorrent version command as its service user.

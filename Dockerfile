@@ -91,8 +91,9 @@ RUN ARCH= && \
 ADD https://github.com/just-containers/s6-overlay/releases/download/v${S6_OVERLAY_VERSION}/s6-overlay-symlinks-noarch.tar.xz /tmp/
 RUN tar -C / -Jxpf /tmp/s6-overlay-symlinks-noarch.tar.xz && rm /tmp/s6-overlay-symlinks-noarch.tar.xz
 
-# Install runtime dependencies
-RUN apk add --no-cache \
+# Require patched BusyBox packages even when the base image predates the fix.
+RUN apk add --no-cache --upgrade \
+    'busybox>=1.38.0-r12' \
     bash \
     bind-tools \
     curl \
@@ -101,7 +102,7 @@ RUN apk add --no-cache \
     nftables \
     openvpn \
     qbittorrent-nox \
-    shadow \
+    'shadow>=4.20.5-r0' \
     tzdata \
     wireguard-tools \
     wireguard-go
